@@ -110,7 +110,7 @@ Skip this pass if there's no `bitbucket-pipelines.yml`. Shape:
 
 ```yaml
 image:
-  name: <php-8.5 image with composer and the package's extensions>
+  name: robmellett/php-85-ci:latest
   run-as-user: 1000
 
 definitions:
@@ -137,6 +137,7 @@ pipelines:
           - composer test
 ```
 
+- Use `robmellett/php-85-ci`, not the Sail-based `robmellett/php-85`. Sail's `start-container` entrypoint assumes root: as UID 1000 the container exits before the build starts, and Bitbucket shows a failed pipeline with no steps.
 - Put `run-as-user` under `image:`, globally or per step. Remove any `run-as-user: 0`, `sudo`, `COMPOSER_ALLOW_SUPERUSER` and `apt-get` lines from scripts, and move what they installed into the image.
 - On Atlassian-hosted runners the clone directory can stay owned by root ([BCLOUD-23217](https://jira.atlassian.com/browse/BCLOUD-23217)). If `composer install` can't write `vendor/`, fix it in the image: give UID 1000 a sudo rule that only allows `chown -R 1000 $BITBUCKET_CLONE_DIR`, and run that as the first script line. Never fall back to root.
 - Bitbucket restores caches as root ([KB](https://support.atlassian.com/bitbucket-cloud/kb/restored-cache-is-incomplete-in-bitbucket-pipeline/)). If a restored `vendor/` isn't writable, the same `chown` line handles it.
