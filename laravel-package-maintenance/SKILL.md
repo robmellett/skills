@@ -93,6 +93,7 @@ Write `pint.json` with exactly this content:
     "rules": {
         "declare_strict_types": true,
         "single_line_empty_body": false,
+        "multiline_promoted_properties": true,
         "blank_line_before_statement": {
             "statements": ["break", "continue", "declare", "do", "for", "foreach", "if", "return", "switch", "throw", "try", "while", "yield"]
         }
