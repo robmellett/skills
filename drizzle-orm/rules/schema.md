@@ -123,7 +123,7 @@ Keep the schema a **single import graph**. One `schema.ts` is the default and st
 Derive request validation from the table rather than restating the columns in Zod.
 
 ```bash
-pnpm add drizzle-zod
+vp add drizzle-zod
 ```
 
 ```ts

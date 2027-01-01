@@ -1,10 +1,10 @@
 # Recipes
 
-Extensions to the canonical deploy workflow in [`SKILL.md`](../SKILL.md). Each is optional — reach for the one the task needs. All keep the same version pins from the SKILL.md table.
+Extensions to the workflow in [`SKILL.md`](../SKILL.md). Each is optional — reach for the one the task needs. All keep the same version pins from the SKILL.md table, and all assume a project on `cloudflare.config.ts` and `cf` unless they say otherwise.
 
 ## PR preview deployments
 
-Upload a **version** (no traffic shift) on every PR and comment its preview URL. `wrangler versions upload` writes a version-upload artifact whose `preview_url` the action surfaces as the `deployment-url` output.
+`cf previews deploy` builds the branch as a Worker Preview with its own URL, without touching production. It prints JSON on stdout that includes `preview_urls`.
 
 ```yaml
 name: Preview
@@ -18,101 +18,128 @@ permissions:
 
 jobs:
   preview:
-    runs-on: ubuntu-latest
+    # Secrets aren't available to pull requests from forks.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: voidzero-dev/setup-vp@v1.23.3
         with:
           node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+          cache: true
 
-      - name: Upload preview version
-        id: preview
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: versions upload
+      # Don't pass --prebuilt here: a preview needs its own build, made with
+      # `isPreview: true`.
+      - name: Deploy preview
+        run: vp exec cf previews deploy | tee preview.json
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Comment preview URL
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
-          URL: ${{ steps.preview.outputs.deployment-url }}
         # `gh` is preinstalled on the runner; --edit-last keeps one sticky comment.
         run: |
-          gh pr comment "$PR" --edit-last --create-if-none --body "🔎 Preview: $URL"
+          URL=$(jq -r '.preview_urls[0]' preview.json)
+          gh pr comment "$PR" --edit-last --create-if-none --body "Preview: $URL"
 ```
 
-Preview URLs require `workers_dev` preview URLs on the Worker (on by default). `versions upload` needs the same token scopes as deploy.
+- The preview name defaults to the branch, which `cf` reads from GitHub's own variables.
+- **A preview uses whatever bindings the config returns.** Branch on `isPreview` in `cloudflare.config.ts` to give previews their own D1 database, or they read and write the production one.
+- Preview URLs are public by default. Put them behind Cloudflare Access if that matters.
 
-## Staging / production environments
+In a Wrangler project, use `vp exec wrangler preview` (Wrangler 4.135.0 or later) and a `previews` block in the Wrangler config.
 
-Define named environments in `wrangler.toml`:
+## Staging / production
 
-```toml
-name = "my-app"
+`cf` uses modes, not environments. Return a different Worker for each mode:
 
-[env.staging]
-name = "my-app-staging"
+```ts
+// cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
 
-[env.production]
-name = "my-app-production"
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig(({ mode }) => {
+  const isStaging = mode === "staging";
+
+  return {
+    worker: {
+      name: isStaging ? "my-app-staging" : "my-app",
+      compatibilityDate: "2026-12-17",
+      entrypoint,
+      env: {
+        DB: bindings.d1(
+          isStaging
+            ? { name: "my-app-staging-db", id: "<STAGING_DATABASE_ID>" }
+            : { name: "my-app-db", id: "<DATABASE_ID>" },
+        ),
+      },
+    },
+  };
+});
 ```
 
-Pass the target with the action's `environment` input (maps to `wrangler deploy --env <name>`):
+Pass the mode when building. The deploy reads it back from the build:
 
 ```yaml
-      - name: Deploy production
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          environment: production
+      - run: vp build --mode staging
+      - name: Deploy staging
+        run: vp exec cf deploy --prebuilt
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 ```
+
+Each Worker needs its own secrets (`--worker my-app-staging`), and each database its own migration step with its own id. `CLOUDFLARE_ENV` does nothing here.
 
 For approval gates, add a GitHub **Environment** (Settings → Environments) with required reviewers, and reference it on the job:
 
 ```yaml
 jobs:
   deploy:
-    environment: production   # GitHub gate — distinct from wrangler's --env
-    runs-on: ubuntu-latest
+    environment: production   # GitHub gate, unrelated to the cf mode
+    runs-on: ubuntu-26.04
 ```
 
-The two `environment`s are unrelated: the job-level one is GitHub's protection rule; the action input is Wrangler's config section. D1 migrations for a named env: `command: d1 migrations apply <DB_NAME> --env production --remote`.
+In a Wrangler project, environments are `[env.<name>]` blocks in `wrangler.toml`, selected with the action's `environment` input (`wrangler deploy --env <name>`).
 
 ## Monorepo
 
-Point the action at the package that holds `wrangler.toml`:
+Install once at the root, then run the app's steps from its own directory:
 
 ```yaml
-      - name: Deploy
-        uses: cloudflare/wrangler-action@v4
+      - uses: voidzero-dev/setup-vp@v1.23.3
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: ./apps/api
+          node-version-file: .node-version
+          cache: true
+      - run: vp build
+        working-directory: apps/api
+      - name: Deploy
+        run: vp exec cf deploy --prebuilt
+        working-directory: apps/api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 ```
 
-Run the earlier `pnpm build` against the same workspace (`pnpm --filter api build`). Scope the trigger so unrelated changes don't redeploy:
+Scope the trigger so unrelated changes don't redeploy:
 
 ```yaml
 on:
   push:
     branches: [main]
-    paths: ["apps/api/**"]
+    paths: ["apps/api/**", "packages/**", "pnpm-lock.yaml"]
 ```
 
 ## Harden with SHA pins
 
-Major tags (`@v4`) are mutable — a compromised tag runs your token. For untrusted or high-value repos, pin the full commit SHA and let Dependabot bump it:
+Tags are mutable — a compromised tag runs with your token. For untrusted or high-value repos, pin the full commit SHA and let Dependabot bump it:
 
 ```yaml
-      - uses: cloudflare/wrangler-action@<full-40-char-sha>  # v4.0.0
+      - uses: voidzero-dev/setup-vp@<full-40-char-sha>  # v1.23.3
 ```
 
 ```yaml
@@ -125,7 +152,7 @@ updates:
       interval: weekly
 ```
 
-Dependabot keeps SHA-pinned actions current, which also keeps them off deprecated Node versions.
+Dependabot keeps SHA-pinned actions current, which also keeps them off deprecated Node versions. It does the same for the exact `setup-vp` tag.
 
 ## Alternative: Workers Builds (no GitHub Actions)
 
