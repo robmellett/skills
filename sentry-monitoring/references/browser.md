@@ -1,12 +1,12 @@
 # Sentry — browser frontend (React + Vite)
 
-`@sentry/react` (latest `10.x`) and `@sentry/vite-plugin` (`5.x`). For a non-React frontend, swap in `@sentry/browser` — the config below is otherwise identical.
+`@sentry/react` and `@sentry/bundler-plugins` (both latest `11.x`). For a non-React frontend, swap in `@sentry/browser` — the config below is otherwise identical.
 
 ## 1. Install
 
 ```bash
-pnpm add @sentry/react
-pnpm add -D @sentry/vite-plugin
+vp add @sentry/react
+vp add -D @sentry/bundler-plugins
 ```
 
 ## 2. Init before render
@@ -27,7 +27,13 @@ Sentry.init({
   replaysSessionSampleRate: 0.1,
   replaysOnErrorSampleRate: 1.0,
   tracePropagationTargets: [/^\//, /^https:\/\/api\.yourdomain\.com/],
-  sendDefaultPii: false,
+  // Unset, v11 collects all of these.
+  dataCollection: {
+    userInfo: false,
+    cookies: false,
+    httpBodies: [],
+    genAI: { inputs: false, outputs: false },
+  },
 });
 ```
 
@@ -48,29 +54,23 @@ Wrap the tree so a render-time throw becomes an event with component context rat
 `vite.config.ts` — the Sentry plugin goes **last** so it sees the final output:
 
 ```ts
-import { defineConfig } from "vite";
-import { sentryVitePlugin } from "@sentry/vite-plugin";
+import { sentryVitePlugin } from "@sentry/bundler-plugins/vite";
+import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-  build: {
-    sourcemap: "hidden",
-  },
   plugins: [
     // ...other plugins
     sentryVitePlugin({
       org: "<org-slug>",
       project: "<project-slug>",
       authToken: process.env.SENTRY_AUTH_TOKEN,
-      sourcemaps: {
-        filesToDeleteAfterUpload: ["./dist/**/*.map"],
-      },
     }),
   ],
 });
 ```
 
-- `sourcemap: "hidden"` generates maps without the `//# sourceMappingURL` comment, so they upload to Sentry without being advertised to browsers.
-- `filesToDeleteAfterUpload` removes them from the build output, keeping your source off the CDN.
+- Leave `build.sourcemap` unset. When the plugin has an org, a project and a token, it turns on hidden source maps, uploads them, and deletes them from the build output, which keeps your source off the CDN.
+- If something else needs `build.sourcemap` set, the plugin keeps the maps, and they can end up public. Add `sourcemaps: { delete: true }`.
 - `SENTRY_AUTH_TOKEN` is a real credential: CI secret only. Locally it belongs in `.env.sentry-build-plugin`, which is gitignored.
 
 ## 5. DSN
@@ -90,4 +90,4 @@ Any `VITE_`-prefixed var is inlined into the bundle and therefore public. That i
 </button>
 ```
 
-Run a production build (`pnpm build && pnpm preview`), click it, and confirm the event resolves to `.tsx` line numbers. Dev-mode events skip the source-map path entirely, so only a built bundle proves the upload works. Delete the button afterwards.
+Run a production build (`vp build && vp preview`), click it, and confirm the event resolves to `.tsx` line numbers. Dev-mode events skip the source-map path entirely, so only a built bundle proves the upload works. Delete the button afterwards.

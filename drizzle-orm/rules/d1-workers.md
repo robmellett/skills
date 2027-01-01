@@ -42,7 +42,7 @@ app.get('/users', async (c) => {
 });
 ```
 
-`Env` comes from `wrangler types` — don't hand-write it.
+`Env` comes from `cf workers types` (`wrangler types` in a Wrangler project) — don't hand-write it.
 
 ## `batch`, Not `transaction`
 
@@ -50,72 +50,104 @@ app.get('/users', async (c) => {
 
 Practically: generate ids in the app (`crypto.randomUUID()` via `.$defaultFn()`) so a batch never needs the previous statement's output.
 
-## Migrations: drizzle-kit Generates, wrangler Applies
+## Migrations: drizzle-kit Generates, cf Applies
 
-`drizzle-kit` produces the SQL; wrangler owns applying it, because it tracks applied migrations in the D1 database itself. Point wrangler at drizzle's output directory:
-
-```toml
-# wrangler.toml
-[[d1_databases]]
-binding = "DB"
-database_name = "my-db"
-database_id = "..."
-migrations_dir = "drizzle"
-```
+`drizzle-kit` produces the SQL; the `cf` CLI owns applying it, because it tracks applied migrations in the D1 database itself.
 
 ```ts
-// drizzle.config.ts — kit talks to D1 over HTTP; the Worker still uses the binding
+// drizzle.config.ts
 import { defineConfig } from 'drizzle-kit';
 
 export default defineConfig({
   dialect: 'sqlite',
-  driver: 'd1-http',
   schema: './src/db/schema.ts',
-  out: './drizzle',
-  dbCredentials: {
-    accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
-    databaseId: process.env.CLOUDFLARE_DATABASE_ID!,
-    token: process.env.CLOUDFLARE_D1_TOKEN!,   // needs the D1:Edit permission
-  },
+  out: './migrations',
 });
 ```
 
-```bash
-pnpm drizzle-kit generate --name add_posts_table
-pnpm exec wrangler d1 migrations apply my-db --local
-pnpm exec wrangler d1 migrations apply my-db --remote
+`cf` takes the database **id**, not its name, and `cloudflare.config.ts` has no field for the migrations folder, so keep both in `package.json` scripts:
+
+```json
+{
+  "db:generate": "drizzle-kit generate",
+  "db:migrate:local": "cf d1 migrations apply <DATABASE_ID> --dir migrations --local",
+  "db:migrate:remote": "cf d1 migrations apply <DATABASE_ID> --dir migrations"
+}
 ```
+
+```bash
+vp run db:generate --name add_posts_table
+vp run db:migrate:local
+vp run db:migrate:remote
+```
+
+**Without `--local`, `cf d1 migrations` changes the remote database.** Wrangler users expect the opposite.
+
+**Projects still on Wrangler** (a `wrangler.toml` and no `cloudflare.config.ts`) set `migrations_dir = "migrations"` under `[[d1_databases]]` and run `vp exec wrangler d1 migrations apply <DB_NAME> --local` or `--remote`. Both tools use the same `d1_migrations` table, so switching between them is safe.
 
 Never `drizzle-kit migrate` against D1 — the two tools keep separate ledgers of what's applied, and running both leaves the database in a state neither believes in. `drizzle-kit push` has the same problem; it's only defensible against a local `--local` database you're happy to delete.
 
-The `d1-http` credentials are only needed for kit features that read the remote database (`pull`, `studio`, `check` against remote). Plain `generate` diffs snapshots and needs no credentials at all.
+Plain `generate` diffs snapshots and needs no credentials. Only the kit features that read the remote database (`pull`, `studio`) do; for those, add the HTTP driver. The Worker still uses the binding:
+
+```ts
+// added to drizzle.config.ts
+driver: 'd1-http',
+dbCredentials: {
+  accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+  databaseId: process.env.CLOUDFLARE_DATABASE_ID!,
+  token: process.env.CLOUDFLARE_D1_TOKEN!,   // needs the D1:Edit permission
+},
+```
 
 ## Testing
 
-Run tests in the Workers pool, apply the drizzle migrations into the test D1, and construct the client from the test `env`:
+Run tests with `@cloudflare/vitest-plugin`, which runs them inside `workerd`. There is no filesystem there, so read the migrations in the config and pass them in as a binding:
 
 ```ts
-// test/setup.ts — Node side, reads the files
-import { readD1Migrations } from '@cloudflare/vitest-pool-workers/config';
-export const migrations = await readD1Migrations('./drizzle');
+// vitest.config.ts — Node side, reads the files
+import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
+import { defineConfig } from 'vite-plus';
+
+const migrations = await readD1Migrations('./migrations');
+
+export default defineConfig({
+  plugins: [
+    cloudflareTest({
+      config: true, // in a Wrangler project: wrangler: { configPath: './wrangler.toml' }
+      miniflare: { bindings: { TEST_MIGRATIONS: migrations } },
+    }),
+  ],
+});
+```
+
+```ts
+// test/env.d.ts
+declare namespace Cloudflare {
+  interface Env {
+    TEST_MIGRATIONS: import('cloudflare:test').D1Migration[];
+  }
+}
 ```
 
 ```ts
 // test/users.test.ts
+import { applyD1Migrations, reset } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
-import { applyD1Migrations } from 'cloudflare:test';
-import { beforeAll, expect, it } from 'vitest';
-import { createDb } from '../src/db';
-import { migrations } from './setup';
+import { beforeEach, expect, it } from 'vite-plus/test';
 
-beforeAll(async () => {
-  await applyD1Migrations(env.DB, migrations);
+import { createDb } from '../src/db/index.ts';
+import { users } from '../src/db/schema.ts';
+
+// Tests in a file share storage. reset() also drops the schema, so re-migrate.
+beforeEach(async () => {
+  await reset();
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
 it('creates a user', async () => {
   const db = createDb(env.DB);
-  const [user] = await db.insert(users).values({ email: 'a@b.com' }).returning();
-  expect(user.email).toBe('a@b.com');
+  const [user] = await db.insert(users).values({ name: 'A', email: 'a@b.com' }).returning();
+  expect(user?.email).toBe('a@b.com');
 });
 
 it('serves them over HTTP', async () => {

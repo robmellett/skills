@@ -1,6 +1,6 @@
 ---
 name: drizzle-orm
-description: "Apply this skill whenever writing, reviewing, or refactoring Drizzle ORM code in TypeScript. Triggers on defining tables and columns in pgTable/sqliteTable/mysqlTable, inferring types from a schema, building selects with eq/and/inArray, joins, aggregates, dynamic query building, insert/upsert/update/delete, transactions vs batch, relational queries via db.query and relations(), drizzle.config.ts, drizzle-kit generate/migrate/push/pull, and drizzle-zod. Use especially for Drizzle on Cloudflare D1 and Workers — per-request clients, wrangler migrations, and testing with the Workers pool. Also use for migrating 0.4x code to v1 and for Drizzle code review."
+description: "Apply this skill whenever writing, reviewing, or refactoring Drizzle ORM code in TypeScript. Triggers on defining tables and columns in pgTable/sqliteTable/mysqlTable, inferring types from a schema, building selects with eq/and/inArray, joins, aggregates, dynamic query building, insert/upsert/update/delete, transactions vs batch, relational queries via db.query and relations(), drizzle.config.ts, drizzle-kit generate/migrate/push/pull, and drizzle-zod. Use especially for Drizzle on Cloudflare D1 and Workers — per-request clients, applying migrations with the cf CLI or Wrangler, and testing with the Workers Vitest plugin. Also use for migrating 0.4x code to v1 and for Drizzle code review."
 license: MIT
 metadata:
   author: robmellett
@@ -18,7 +18,7 @@ Drizzle is the data layer of the Cloudflare stack — **Hono** handlers on **Wor
 Baseline is **`drizzle-orm` 0.4x / `drizzle-kit` 0.3x**. Read `package.json` before applying anything version-sensitive; the relations API and the `casing` option are the two places 0.4x and v1 genuinely diverge.
 
 - On 0.4x — per-table `relations()`, `drizzle(client, { schema })`.
-- On v1 (`1.x`, or `@beta` while it is unreleased) — one `defineRelations()` file, `drizzle(client, { relations })`. Read [`rules/v1.md`](rules/v1.md).
+- On v1 (`1.x`, or `@rc` while it is unreleased) — one `defineRelations()` file, `drizzle(client, { relations })`. Read [`rules/v1.md`](rules/v1.md).
 
 Everything else in this skill — schema, selects, writes, migrations — holds on both.
 
@@ -46,7 +46,7 @@ Cross-cutting changes often need more than one rule file.
 | `insert`, upsert, `update`, `delete`, `returning`, transactions, `batch` | [`rules/writes.md`](rules/writes.md) |
 | Nested reads with `db.query`, `relations()`, many-to-many, avoiding N+1 | [`rules/relations.md`](rules/relations.md) |
 | `drizzle.config.ts`, `drizzle-kit` commands, `push` vs `generate`, renames, drift | [`rules/migrations.md`](rules/migrations.md) |
-| Cloudflare D1, Workers, Hono wiring, wrangler migrations, testing | [`rules/d1-workers.md`](rules/d1-workers.md) |
+| Cloudflare D1, Workers, Hono wiring, applying migrations, testing | [`rules/d1-workers.md`](rules/d1-workers.md) |
 | Migrating 0.4x → v1, `defineRelations` | [`rules/v1.md`](rules/v1.md) |
 
 ## Review Checklist

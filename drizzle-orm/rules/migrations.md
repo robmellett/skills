@@ -21,7 +21,7 @@ Keep `verbose` and `strict` on: `verbose` prints the statements before running t
 
 The `schema` path is load-bearing: a table outside that glob gets no migration and no error. When adding a schema file, check it matches.
 
-Per-environment configs are separate files: `pnpm drizzle-kit push --config=drizzle-dev.config.ts`.
+Per-environment configs are separate files: `vp exec drizzle-kit push --config=drizzle-dev.config.ts`.
 
 ## Commands
 
@@ -37,7 +37,7 @@ Per-environment configs are separate files: `pnpm drizzle-kit push --config=driz
 | `drizzle-kit export` | Print the schema as SQL |
 
 ```bash
-pnpm drizzle-kit generate --name add_posts_table
+vp exec drizzle-kit generate --name add_posts_table
 ```
 
 Always pass `--name` — `0003_add_posts_table.sql` is reviewable in a diff; `0003_wandering_iron_man.sql` is not.
@@ -81,4 +81,4 @@ Option 2's requirement is absolute: set it in one place only and the runtime que
 
 ## D1
 
-D1 migrations are applied by wrangler, not `drizzle-kit migrate`. See [`d1-workers.md`](d1-workers.md).
+D1 migrations are applied by the `cf` CLI (or Wrangler, in projects that still use it), not `drizzle-kit migrate`. See [`d1-workers.md`](d1-workers.md).

@@ -37,6 +37,12 @@ Read the rate from an env var wherever the SDK allows one, so an incident can be
 
 **Profiling compounds.** `profiles_sample_rate` is relative to `traces_sample_rate`: one-in-ten of one-in-ten is 1% of requests profiled. That is the intended volume — keep both at `0.1` rather than inflating one to offset the other.
 
+## Data collection
+
+Keep request bodies, cookies and user identifiers out of events unless a project deliberately needs them. Laravel does this with `send_default_pii=false`.
+
+**The JavaScript SDKs changed in v11.** `sendDefaultPii` is gone, and its replacement, `dataCollection`, collects all of that **by default**. Leaving it unset is no longer the private choice, so set it in every JavaScript install; the stack guides have the block to copy.
+
 ## Where the DSN lives
 
 A DSN names the project and accepts events. It is not a credential, but it stays out of tracked files so environments differ without a deploy.
@@ -44,7 +50,7 @@ A DSN names the project and accepts events. It is not a credential, but it stays
 | Stack | Local | Deployed |
 | --- | --- | --- |
 | Laravel | `.env` | platform env vars |
-| Workers | `.dev.vars` | `wrangler secret put SENTRY_DSN` |
+| Workers | `.dev.vars` | `cf workers secrets update SENTRY_DSN` (`wrangler secret put` in a Wrangler project) |
 | Browser | `.env.local` (`VITE_SENTRY_DSN`) | build-time env var |
 
 A browser DSN ships inside the bundle and is public by design — that is expected, and rate limiting plus [inbound filters](https://docs.sentry.io/product/data-management-settings/filtering/) are what protect the quota. The value that must never reach a bundle or a tracked file is `SENTRY_AUTH_TOKEN`, which uploads source maps and *is* a credential.
