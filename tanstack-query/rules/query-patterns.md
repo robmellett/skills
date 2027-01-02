@@ -5,34 +5,41 @@
 Independent resources have no reason to wait on each other. Fetch them concurrently so the user sees data as soon as possible, rather than serializing requests into an artificial waterfall. Simply calling `useQuery` more than once triggers the fetches simultaneously.
 
 ```tsx
-function useRepos() {
-  return useQuery({ queryKey: ['repos'], queryFn: fetchRepos })
-}
-
-function useMembers() {
-  return useQuery({ queryKey: ['members'], queryFn: fetchMembers })
-}
-
-// Both fire in parallel; each renders as soon as it resolves.
+// Both start at once, and each can render as soon as it resolves.
+const repos = useQuery(reposOptions())
+const members = useQuery(membersOptions())
 ```
 
 ## Only create a dependent-query waterfall when data genuinely depends on prior data
 
-A waterfall is unavoidable when one request needs a value from another (e.g. a movie returns a `director` id you must then fetch). Model this by gating the second query with `enabled` on the presence of the input — do not fetch with an `undefined` argument.
+A waterfall is unavoidable when one request needs a value from another (e.g. a movie returns a `directorId` you must then fetch). Gate the second query with `skipToken` until the input exists.
 
 ```tsx
-function useDirector(id?: number) {
-  return useQuery({
+const directorOptions = (id: string | undefined) =>
+  queryOptions({
     queryKey: ['director', id],
-    queryFn: () => fetchDirector(id!),
-    enabled: id !== undefined, // waits until the movie query yields an id
+    queryFn: id ? () => fetchDirector(id) : skipToken, // waits for the movie
   })
-}
 
 function useMovieWithDirector(title: string) {
-  const movie = useMovie(title)
-  const director = useDirector(movie.data?.director)
+  const movie = useQuery(movieOptions(title))
+  const director = useQuery(directorOptions(movie.data?.directorId))
   return { movie, director }
+}
+```
+
+It still costs two round trips. If you control the API, one endpoint that returns both is faster.
+
+## Look for waterfalls between parent and child components
+
+A child with its own query doesn't start fetching until the parent renders it. If the parent returns a spinner first, the requests run one after the other even though neither needs the other. Move the child's query up, or prefetch it in the parent or the route loader.
+
+```tsx
+function Article({ id }: { id: string }) {
+  usePrefetchQuery(commentsOptions(id)) // starts now, not after the article loads
+  const { data } = useQuery(articleOptions(id))
+  if (!data) return <Spinner />
+  return <Comments id={id} />
 }
 ```
 
@@ -42,7 +49,7 @@ Bundling two unrelated fetches into one `queryFn` (via `Promise.all`) couples th
 
 ```tsx
 // Anti-pattern: one key for two entities — no dedup, coupled error/refetch.
-useQuery({
+queryOptions({
   queryKey: ['reposAndMembers'],
   queryFn: () => Promise.all([fetchRepos(), fetchMembers()]),
 })
@@ -52,63 +59,69 @@ Only reach for the combined single-query form when you deliberately want one uni
 
 ## Use `useQueries` for a dynamic number of parallel queries
 
-When the number of queries isn't known at author time (e.g. fetch issues for every repo), map inputs to a `queries` array. This keeps each result cached under its own key while giving you one hook to derive aggregate values from. Guard against an undefined input with `?? []` so the array is always valid.
+When the number of queries depends on data (e.g. issues for every repo), map inputs to a `queries` array. Each result is cached under its own key. Pass `[]` while the input is loading, and use `combine` to derive one value from the results.
 
 ```tsx
-function useIssues(repos?: Repo[]) {
+function useIssueCount(repos: Repo[] = []) {
   return useQueries({
-    queries: repos?.map((repo) => ({
-      queryKey: ['repos', repo.name, 'issues'],
-      queryFn: async () => ({ repo: repo.name, issues: await fetchIssues(repo.name) }),
-    })) ?? [],
+    queries: repos.map((repo) => issuesOptions(repo.name)),
+    combine: (results) => ({
+      total: results.reduce((sum, { data }) => sum + (data?.length ?? 0), 0),
+      isPending: results.some((result) => result.isPending),
+    }),
   })
 }
 ```
 
-Derive aggregate state from the returned array, either with plain JavaScript or the built-in `combine` option:
+Build the entries with `queryOptions`. An inline `select` on an inline entry can't infer its `data` argument and gets `unknown`.
 
-```tsx
-const queries = useIssues(repos.data)
-const isPending = queries.some((q) => q.status === 'pending')
-const totalIssues = queries
-  .map(({ data }) => data?.issues.length ?? 0)
-  .reduce((a, b) => a + b, 0)
-```
+## Use the helper, not a plain object, for shared options
 
-## Extract shared query options with `queryOptions`
-
-Factoring `queryKey`/`queryFn`/`staleTime` into a single definition lets you feed the exact same config to `useQuery`, `useQueries`, `prefetchQuery`, and `getQueryData`. Use the `queryOptions` helper (not a plain object) so options are type-checked — a misspelled `staleTime` on a plain object is silently ignored by TypeScript, and the returned `queryKey` carries the `queryFn`'s return type for type-safe cache reads.
+A misspelled `staleTime` on a plain object is silently ignored. `queryOptions` checks it, and its `queryKey` carries the data type, so cache reads and writes are typed without a generic.
 
 ```ts
-import { queryOptions } from '@tanstack/react-query'
-
-function getPostQueryOptions(path: string) {
-  return queryOptions({
+const postOptions = (path: string) =>
+  queryOptions({
     queryKey: ['posts', path],
     queryFn: () => fetchPost(path),
     staleTime: 5000,
   })
-}
 
-const usePost = (path: string) => useQuery(getPostQueryOptions(path))
+const post = queryClient.getQueryData(postOptions('intro').queryKey) // Post | undefined
 ```
 
-## Prefetch on intent to eliminate loading states
+Use `infiniteQueryOptions` and `mutationOptions` for the other two kinds.
 
-When a user signals interest (e.g. hovering a link), imperatively warm the cache with `queryClient.prefetchQuery` so the data is ready on navigation. `prefetchQuery` respects the query's `staleTime`, so give it one — otherwise every hover refires the request (default `staleTime` is `0`). Use `staleTime: Infinity` to prefetch only when nothing is cached.
+## Prefetch on intent with `queryClient.query()`
+
+When a user signals interest (hover, focus), warm the cache so the data is ready on navigation. `query()` returns cached data if it is still fresh and fetches otherwise, so give it a `staleTime` or every hover sends a request.
 
 ```tsx
-const queryClient = useQueryClient()
+import { noop, useQueryClient } from '@tanstack/react-query'
 
-<a
-  onMouseEnter={() => queryClient.prefetchQuery(getPostQueryOptions(post.path))}
-  onClick={() => setPath(post.path)}
->
-  {post.title}
-</a>
+function PostLink({ path, title }: { path: string; title: string }) {
+  const queryClient = useQueryClient()
+  const prefetch = () => {
+    void queryClient.query({ ...postOptions(path), staleTime: 60_000 }).catch(noop)
+  }
+
+  return <a href={path} onMouseEnter={prefetch} onFocus={prefetch}>{title}</a>
+}
 ```
 
-Don't over-prefetch everything the user *might* need — that causes overfetching. Prefetch on a real signal (hover, or the next page of a paginated list).
+- `query()` throws on failure and doesn't retry by default. `.catch(noop)` is right for a prefetch, because `useQuery` tries again on mount.
+- In a route loader, `await` critical data without `noop` so the router's error handling sees the failure. Add `staleTime: 'static'` to use whatever is cached instead of blocking on a refetch.
+- For infinite queries use `queryClient.infiniteQuery({ ...options, pages: 3 }).catch(noop)`.
+- Prefetch on a real signal. Prefetching everything the user *might* need overfetches.
+
+These are **deprecated since 5.102** and will be removed in the next major version. Keep using them only where the installed version is older.
+
+| Deprecated | Replacement |
+| --- | --- |
+| `prefetchQuery(options)` | `query(options).catch(noop)` |
+| `fetchQuery(options)` | `query(options)` |
+| `ensureQueryData(options)` | `query({ ...options, staleTime: 'static' })` |
+| `prefetchInfiniteQuery`, `fetchInfiniteQuery`, `ensureInfiniteQueryData` | `infiniteQuery(...)` in the same way |
 
 ## Never destructure the QueryClient
 
@@ -116,19 +129,21 @@ Don't over-prefetch everything the user *might* need — that causes overfetchin
 
 ```ts
 const queryClient = useQueryClient()          // ✅
-const { prefetchQuery } = useQueryClient()    // ❌ broken `this`
+const { query } = useQueryClient()            // ❌ broken `this`
 ```
 
 ## Use `initialData` only when you have the complete, real record
 
-`initialData` is written into the cache and treated as genuine data — React Query won't refetch until it goes stale. If you seed it with a partial record, the query treats the incomplete data as valid and the missing fields never load. Reserve it for cases where the seed is the full entity.
+`initialData` is written into the cache and treated as genuine data, fetched just now. If you seed a partial record, the missing fields stay missing until it goes stale. When the seed comes from another query, pass `initialDataUpdatedAt` so `staleTime` counts from when it was really fetched.
 
 ```tsx
-// Only valid because the list entry IS a complete post record.
+// Only valid because a list entry IS a complete post.
 useQuery({
-  ...getPostQueryOptions(path),
-  initialData: () => queryClient.getQueryData<Post[]>(['posts'])
-    ?.find((p) => p.path === path),
+  ...postOptions(path),
+  initialData: () =>
+    queryClient.getQueryData(postListOptions.queryKey)?.find((post) => post.path === path),
+  initialDataUpdatedAt: () =>
+    queryClient.getQueryState(postListOptions.queryKey)?.dataUpdatedAt,
 })
 ```
 
@@ -140,13 +155,11 @@ Unlike `initialData`, `placeholderData` is **not** persisted to the cache — th
 function usePost(path: string) {
   const queryClient = useQueryClient()
   return useQuery({
-    ...getPostQueryOptions(path),
+    ...postOptions(path),
     placeholderData: () =>
-      queryClient.getQueryData<Post[]>(['posts'])?.find((p) => p.path === path),
+      queryClient.getQueryData(postListOptions.queryKey)?.find((post) => post.path === path),
   })
 }
-
-const { data, isPlaceholderData } = usePost(path)
 ```
 
 For TypeScript, model partial fields as optional (`body_markdown?: string`) so the placeholder shape conforms to the `queryFn` return type.
@@ -156,92 +169,84 @@ For TypeScript, model partial fields as optional (`body_markdown?: string`) so t
 Include pagination params in the `queryKey` so each page caches separately and back/forward navigation is instant. In v5, pass `placeholderData: keepPreviousData` (imported from the package) — this replaces v4's `keepPreviousData: true` boolean. The previous page stays on screen while the next loads, avoiding a jarring layout shift.
 
 ```tsx
-import { useQuery, keepPreviousData } from '@tanstack/react-query'
-
-function useRepos(sort: string, page: number) {
-  return useQuery({
+const reposOptions = (sort: string, page: number) =>
+  queryOptions({
     queryKey: ['repos', { sort, page }],
     queryFn: () => fetchRepos(sort, page),
     staleTime: 10_000,
-    placeholderData: keepPreviousData,
   })
-}
+
+const { data, isPlaceholderData } = useQuery({
+  ...reposOptions(sort, page),
+  placeholderData: keepPreviousData,
+})
 ```
 
 `placeholderData` also accepts a function receiving the previous data (`(previousData) => previousData`) if you need custom logic; `keepPreviousData` is the idiomatic shorthand.
 
 ## Drive pagination controls off `isPlaceholderData` and page-size heuristics
 
-Disable navigation while a new page is in flight using `isPlaceholderData`, and dim the stale list for feedback. When the API gives no explicit "last page" flag, infer the end by checking whether a full page (`PAGE_SIZE` items) came back. Avoid magic numbers — export the page size as a constant shared by the fetcher and the UI.
+Disable navigation while a new page is in flight using `isPlaceholderData`, and dim the stale list for feedback. Use the API's total or "has more" flag if there is one. Otherwise infer the end by checking whether a full page (`PAGE_SIZE` items) came back. Avoid magic numbers — export the page size as a constant shared by the fetcher and the UI.
 
 ```tsx
-const { data, status, isPlaceholderData } = useRepos(sort, page)
-
 <ul style={{ opacity: isPlaceholderData ? 0.5 : 1 }}>{/* ... */}</ul>
 <button disabled={isPlaceholderData || page === 1} onClick={() => setPage((p) => p - 1)}>
   Previous
 </button>
 <button
-  disabled={isPlaceholderData || data.length < PAGE_SIZE}
+  disabled={isPlaceholderData || (data?.length ?? 0) < PAGE_SIZE}
   onClick={() => setPage((p) => p + 1)}
 >
   Next
 </button>
 ```
 
-For a polished feel, prefetch the next page in the background (in a `useEffect`) so "Next" resolves instantly.
+Prefetch the next page in an effect with `queryClient.query()` so "Next" resolves instantly.
 
 ## Use `useInfiniteQuery` for append-style lists, never a growing `useQuery`
 
-`useQuery` only holds data for its current key, which fights against infinite lists that must accumulate. `useInfiniteQuery` keeps one cache entry and appends pages to it, managing the page param for you. In v5 it **requires** `initialPageParam`, and `getNextPageParam` should be fully typed. Return `undefined` from `getNextPageParam` to signal there are no more pages.
+`useQuery` only holds data for its current key, which fights against lists that must accumulate. `useInfiniteQuery` keeps one cache entry and appends pages to it. In v5 it **requires** `initialPageParam`. Return `undefined` or `null` from `getNextPageParam` when there are no more pages.
 
 ```tsx
-function usePosts() {
-  return useInfiniteQuery({
-    queryKey: ['posts'],
-    queryFn: ({ pageParam }) => fetchPosts(pageParam),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage, allPages, lastPageParam) =>
-      lastPage.length === 0 ? undefined : lastPageParam + 1,
-  })
-}
+const feedOptions = infiniteQueryOptions({
+  queryKey: ['posts', 'feed'],
+  queryFn: ({ pageParam, signal }) => fetchPostPage(pageParam, signal),
+  initialPageParam: 0,
+  getNextPageParam: (lastPage) => lastPage.nextCursor,
+})
 ```
 
-For cursor APIs, return the cursor the server sent — which means your `queryFn` must return that cursor as part of the page data:
-
-```ts
-getNextPageParam: (lastPage) => lastPage.nextCursor,
-```
+- For numbered pages, use `(lastPage, _allPages, lastPageParam) => lastPage.posts.length === 0 ? undefined : lastPageParam + 1`.
+- Keep `queryFn` above `getPreviousPageParam` and `getNextPageParam`. TypeScript infers the page type in that order, and the `infinite-query-property-order` rule checks it.
+- Give it a key that no `useQuery` uses. The data has a different shape.
 
 ## Read infinite data from `data.pages` and drive the UI off the hook's flags
 
-`useInfiniteQuery` returns data as `{ pages, pageParams }` — a page-per-entry array, not a flat list. Flatten with `Array.flat()` for rendering. Trigger loading with `fetchNextPage`, and gate the trigger on `hasNextPage` and `isFetchingNextPage` so you don't fire redundant requests or paginate past the end.
+The data is `{ pages, pageParams }`, one entry per page. Flatten it for rendering. Gate `fetchNextPage` on `isFetching`, not only `isFetchingNextPage`: an entry has one fetch at a time, so loading a page during a background refetch cancels the refetch.
 
 ```tsx
-const { data, fetchNextPage, hasNextPage, isFetchingNextPage } = usePosts()
-const posts = data?.pages.flat() ?? []
+const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } =
+  useInfiniteQuery(feedOptions)
+const posts = data?.pages.flatMap((page) => page.posts) ?? []
 
-<button
-  onClick={() => fetchNextPage()}
-  disabled={!hasNextPage || isFetchingNextPage}
->
-  {isFetchingNextPage ? '...' : 'More'}
+<button onClick={() => void fetchNextPage()} disabled={!hasNextPage || isFetching}>
+  {isFetchingNextPage ? 'Loading...' : 'More'}
 </button>
 ```
 
-For true infinite scroll, fire `fetchNextPage` from an intersection observer on a sentinel element at the list's end rather than a button. Add `getPreviousPageParam` (with `firstPage`, `allPages`, `firstPageParam`) for bidirectional lists such as deep-linked message threads.
+For infinite scroll, call `fetchNextPage` from an `IntersectionObserver` on an element at the end of the list, with the same check. Add `getPreviousPageParam` for bidirectional lists such as message threads.
 
 ## Cap infinite caches with `maxPages`
 
-Refetching an infinite query is all-or-nothing: React Query refetches from the first page and walks forward through every page to guarantee consistency (a partial refetch could duplicate or drop records when items are added/removed upstream). With many pages this is costly in network and memory. Set `maxPages` to bound how many pages are retained.
+A refetch loads every page again, one after another from the first, so that no record is duplicated or skipped. With many pages this is slow. `maxPages` limits how many are kept. Set `getPreviousPageParam` as well, so the user can scroll back to pages that were dropped.
 
 ```tsx
-useInfiniteQuery({
-  queryKey: ['posts'],
-  queryFn: ({ pageParam }) => fetchPosts(pageParam),
-  initialPageParam: 1,
-  getNextPageParam: (lastPage, _all, lastParam) =>
-    lastPage.length === 0 ? undefined : lastParam + 1,
+infiniteQueryOptions({
+  queryKey: ['posts', 'feed'],
+  queryFn: ({ pageParam, signal }) => fetchPostPage(pageParam, signal),
+  initialPageParam: 0,
+  getPreviousPageParam: (firstPage) => firstPage.previousCursor,
+  getNextPageParam: (lastPage) => lastPage.nextCursor,
   maxPages: 3,
 })
 ```

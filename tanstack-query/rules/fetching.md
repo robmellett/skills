@@ -5,12 +5,11 @@
 The query key *is* your dependency array. React Query re-runs the `queryFn` when a value in the key changes, and it caches each key independently — so anything the `queryFn` reads must appear in the key or you'll serve stale/wrong data and lose per-parameter caching.
 
 ```ts
-function useRepos(sort: string) {
-  return useQuery({
+const reposOptions = (sort: string) =>
+  queryOptions({
     queryKey: ['repos', { sort }], // sort is used below, so it lives here
     queryFn: () => fetchRepos(sort),
   })
-}
 ```
 
 Anti-pattern — the `queryFn` uses `sort`, but the key never changes, so switching sort does nothing:
@@ -32,7 +31,7 @@ Calling `refetch()` from an event handler to react to changed inputs is the impe
 onChange={(e) => { setSort(e.target.value); refetch() }}
 
 // ✅ declarative — key drives it
-const { data } = useRepos(sort)
+const { data } = useQuery(reposOptions(sort))
 ```
 
 ## Keys can hold objects and arrays — no referential stability needed
@@ -43,14 +42,24 @@ Unlike a `useEffect` dependency array, React Query hashes keys deterministically
 queryKey: ['repos', { sort, page, filters }] // hashed by value, not identity
 ```
 
-## Enable the query lint rule to catch missing key dependencies
+## Enable the query lint rules
 
-Tracking every `queryFn` input by hand gets error-prone as parameters accumulate. Install `@tanstack/eslint-plugin-query` and let `exhaustive-deps` flag anything used in the `queryFn` but absent from the key.
+Tracking every `queryFn` input by hand gets error-prone. Install `@tanstack/eslint-plugin-query`; its `exhaustive-deps` rule flags anything used in the `queryFn` but absent from the key. It works in ESLint, and in Oxlint through JS plugins. With Vite+:
 
+```ts
+// vite.config.ts
+import pluginQuery from '@tanstack/eslint-plugin-query'
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  lint: {
+    jsPlugins: ['@tanstack/eslint-plugin-query'],
+    rules: { ...pluginQuery.configs.recommendedStrict.rules },
+  },
+})
 ```
-The following dependencies are missing in your queryKey: sort
-  (@tanstack/query/exhaustive-deps)
-```
+
+`recommendedStrict` is `recommended` plus `prefer-query-options`. Use `recommended` in a codebase that defines queries inline. `no-void-query-fn` needs type information, so it reports nothing under Oxlint.
 
 ## Throw in the `queryFn` on non-ok responses
 
@@ -66,19 +75,25 @@ queryFn: async () => {
 }
 ```
 
-Don't swallow the error with a local `try/catch` that returns `undefined` — that hides the failure from React Query and leaves `status` stuck.
+Don't swallow the error with a local `try/catch`. Returning `undefined` from the `catch` makes the query fail with a misleading "data is undefined" error, and returning a fallback value makes it look like a success.
 
 ## Pass the `AbortSignal` from the `queryFn` context to `fetch`
 
-React Query hands the `queryFn` a context object containing a `signal`. Forward it to `fetch` so superseded or unmounted requests are cancelled instead of racing to completion.
+React Query hands the `queryFn` a context object containing a `signal`. Forward it to `fetch`, and the request is aborted when the key changes or the last component using it unmounts. Without it, the request finishes and its result is cached, which wastes work for something like an un-debounced search.
 
 ```ts
-queryFn: async ({ signal }) => {
-  const response = await fetch(url, { signal })
-  if (!response.ok) throw new Error(`Request failed: ${response.status}`)
-  return response.json()
-}
+const searchOptions = (term: string) =>
+  queryOptions({
+    queryKey: ['search', term],
+    queryFn: async ({ signal }): Promise<Issue[]> => {
+      const response = await fetch(`/api/search?q=${encodeURIComponent(term)}`, { signal })
+      if (!response.ok) throw new Error(`Request failed: ${response.status}`)
+      return response.json()
+    },
+  })
 ```
+
+Cancellation doesn't work with the suspense hooks.
 
 ## Type the `queryFn` return, never the `useQuery` call site
 
@@ -97,18 +112,18 @@ useQuery<Array<RepoData>>({ queryKey, queryFn })
 `staleTime` (default `0`) is the window during which data is served purely from cache with no refetch. The default is aggressive by design — refetching too often beats showing out-of-date data — but raise it for resources that change slowly to cut needless requests. It's the right knob for "fetch less often."
 
 ```ts
-useQuery({
+queryOptions({
   queryKey: ['exchangeRates'],
   queryFn: fetchRates,
   staleTime: 60 * 60 * 1000, // updates daily — an hour fresh is fine
 })
 ```
 
-Set `staleTime: Infinity` only for data you're confident never changes within a session.
+Use `staleTime: Infinity` when you will invalidate the data yourself, and `staleTime: 'static'` for data that can't change while the app runs. `'static'` ignores `invalidateQueries` too, and blocks `refetchOnMount: 'always'` and similar.
 
 ## Prefer raising `staleTime` over disabling refetch triggers
 
-A stale query refetches in the background on four triggers: key change, a new observer mounting, window refocus, and network reconnect. These give great UX for free. If refetches feel too frequent, increase `staleTime` rather than switching the triggers off — you keep the nice behavior while controlling frequency.
+A stale query refetches in the background on four triggers: key change, a new observer mounting, the tab becoming visible again, and network reconnect. These give great UX for free. If refetches feel too frequent, increase `staleTime` rather than switching the triggers off — you keep the nice behavior while controlling frequency.
 
 ```ts
 // ✅ conservative but still resyncs when it matters
@@ -126,69 +141,53 @@ useQuery({
 
 Remember: refetch settings never affect *delivery* — cached data is always served instantly, fresh or not. `staleTime` only governs when the background resync happens.
 
-## Use `enabled` for on-demand and dependent queries — never call `useQuery` conditionally
+## Use `skipToken` to wait for an input — never call `useQuery` conditionally
 
-You can't wrap a hook in an `if`. To defer a fetch until an input exists (a search term, an id from another query), gate it with `enabled`.
-
-```ts
-function useIssues(search: string) {
-  return useQuery({
-    queryKey: ['issues', search],
-    queryFn: () => fetchIssues(search),
-    enabled: search !== '',
-  })
-}
-```
-
-Anti-pattern:
+You can't wrap a hook in an `if`. Pass `skipToken` in place of the function until the input exists. It disables the query *and* narrows the type inside the function, which `enabled` can't do, so there is no need for `id!`.
 
 ```ts
-// ❌ breaks the rules of hooks
-if (search) {
-  return useQuery({ queryKey: ['issues', search], queryFn: ... })
-}
-```
-
-## Use `skipToken` when `enabled` should also narrow types
-
-`enabled: false` stops the fetch but does not narrow the input type, so TypeScript still sees `id` as possibly `undefined` inside the `queryFn`. Returning `skipToken` instead of a function disables the query *and* narrows the type without a `!`.
-
-```ts
-import { skipToken, useQuery } from '@tanstack/react-query'
-
-function useIssue(id: number | undefined) {
-  return useQuery({
+const issueOptions = (id: number | undefined) =>
+  queryOptions({
     queryKey: ['issues', id],
-    queryFn: id === undefined ? skipToken : () => fetchIssue(id), // id narrowed to number
+    queryFn: id === undefined ? skipToken : () => fetchIssue(id), // id is a number here
   })
-}
 ```
 
-## Gate rendering on `status === 'success'`, not on the absence of loading/error
+A disabled query also ignores `invalidateQueries` and `refetchQueries`.
 
-A `pending` status only means "no data in cache" — it does not mean fetching. A disabled query sits in `pending` + `idle`, so `isLoading` is `false` while `data` is still `undefined`. Never assume data exists just because you're not loading and not errored; check `success` explicitly.
+## Use `enabled` when the condition isn't about a missing input
+
+`enabled` takes a boolean or a function of the query. Prefer it when there is no type to narrow, or when you start the query yourself: `refetch()` works with `enabled: false` but fails with `skipToken` ("Missing queryFn").
+
+```ts
+useQuery({ ...searchOptions(term), enabled: term.length >= 3 })
+```
+
+A permanently disabled query with a `refetch()` button gives up background updates, and `refetch` takes no parameters. Usually the input belongs in state and in the key.
+
+## Don't treat "not loading" as "has data"
+
+`pending` only means "no data in cache", not "fetching". A disabled query sits in `pending` + `idle` and an offline one in `pending` + `paused`, so `isLoading` is `false` in both while `data` is `undefined`. Check `data` or `isSuccess`.
 
 ```tsx
-function IssueList({ search }: { search: string }) {
-  const { data, status, isLoading } = useIssues(search)
+function IssueList({ term }: { term: string }) {
+  const { data, error, isLoading } = useQuery({
+    ...searchOptions(term),
+    enabled: term !== '',
+  })
 
-  if (isLoading) return <div>...</div>              // pending AND fetching
-  if (status === 'error') return <div>Error</div>
-  if (status === 'success') {                       // only here is data guaranteed
-    return <ul>{data.items.map((i) => <li key={i.id}>{i.title}</li>)}</ul>
-  }
-  return <div>Please enter a search term</div>      // pending + idle (disabled)
+  if (data) return <ul>{data.map((issue) => <li key={issue.id}>{issue.title}</li>)}</ul>
+  if (error) return <p>Could not load issues: {error.message}</p>
+  if (isLoading) return <p>Loading...</p> // pending AND fetching
+  return <p>Enter a search term</p> // disabled
 }
 ```
 
-## Use `isLoading` (not `status === 'pending'`) for the loading spinner
+## Pick the loading flag for the kind of query
 
-`isLoading` is derived shorthand for `status === 'pending' && fetchStatus === 'fetching'` — data is genuinely on its way. `pending` alone is true even for a disabled query that isn't fetching, which would show a spinner before the user has done anything.
-
-```ts
-const { isLoading } = useIssues(search)
-if (isLoading) return <div>...</div>
-```
+- **Can be disabled:** `isLoading`. `isPending` would show a spinner before the user has done anything.
+- **Always enabled:** `isPending`, with `isPaused` to say "you are offline". `isLoading` is `false` while offline.
+- **Background refetch:** `isFetching`. Reading it re-renders the component on every refetch.
 
 ## Consider conditional rendering instead of `enabled` for on-demand fetches
 
@@ -203,7 +202,7 @@ if (isLoading) return <div>...</div>
 `gcTime` (default 5 minutes) starts counting only once a query has *no observers* — i.e. after every component using it unmounts. Active queries are never garbage-collected. It controls memory retention of unused entries, which is a different concern from `staleTime` (freshness of shown data).
 
 ```ts
-useQuery({
+queryOptions({
   queryKey: ['issues', search],
   queryFn: () => fetchIssues(search),
   staleTime: 5000, // how long data stays fresh (no refetch)
@@ -215,27 +214,26 @@ Don't conflate the two: a short `gcTime` means returning to a previous search af
 
 ## Use `refetchInterval` for polling data that must stay current regardless of triggers
 
-When data must be periodically fresh independent of focus/mount/etc. (dashboards, live metrics), poll with `refetchInterval`. The timer is smart — it resets whenever another trigger or manual `refetch` updates the cache.
+When data must be periodically fresh (dashboards, live metrics), poll with `refetchInterval`. It ignores `staleTime`, and the timer resets whenever the data is updated for another reason.
 
 ```ts
 useQuery({
-  queryKey: ['repos', { sort }],
-  queryFn: () => fetchRepos(sort),
-  refetchInterval: 5000, // re-run every 5s no matter what
+  ...todoQueries.list('id'),
+  refetchInterval: 5000,
 })
 ```
+
+- Polling pauses while the tab is hidden. Set `refetchIntervalInBackground: true` to continue.
+- Several components can poll the same query without extra requests, because each result resets every timer. If their intervals differ, the shortest one wins.
 
 ## Use the function form of `refetchInterval` for conditional polling
 
 To poll until a job completes, pass a function that inspects query state and returns `false` to stop. This avoids hammering an endpoint after the work it reports on has finished.
 
 ```ts
-useQuery({
+queryOptions({
   queryKey: ['totalAmount'],
   queryFn: fetchTotalAmount,
-  refetchInterval: (query) => {
-    if (query.state.data?.finished) return false // stop polling
-    return 3000                                  // otherwise keep going every 3s
-  },
+  refetchInterval: (query) => (query.state.data?.finished ? false : 3000),
 })
 ```
