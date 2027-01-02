@@ -13,6 +13,10 @@ Make PHP read the way a human reads it. Code is read far more often than it is w
 
 Distilled from Spatie's *Writing Readable PHP* course, organized as an index of reference files. Each file teaches a technique and *why* it reads better.
 
+## Versions
+
+Updated from the course (PHP 8.1, Laravel 9) for PHP 8.6, Laravel 13, PHPStan 2.4, Larastan 3 and Pint 1.33. Check `composer.json` before using a feature marked with a PHP version.
+
 ## When to Apply
 
 - Writing, refactoring, or reviewing any PHP or Laravel code where clarity matters — even when the user doesn't say "readable".
@@ -21,7 +25,7 @@ Distilled from Spatie's *Writing Readable PHP* course, organized as an index of 
 
 ## Related skills — stay in your lane
 
-- **[`spatie-laravel-php`](../spatie-laravel-php/SKILL.md)** owns the mechanical *style guide* (PSR-12, casing, class structure, docblock rules). This skill owns *readability judgment* — how to restructure code so it reads well. Where they touch (e.g. happy-path-last), they agree; don't restate formatting rules here.
+- **[`spatie-laravel-php`](../spatie-laravel-php/SKILL.md)** owns the mechanical *style guide* (PER Coding Style, casing, class structure, docblock rules). This skill owns *readability judgment* — how to restructure code so it reads well. Where they touch (e.g. happy-path-last), they agree; don't restate formatting rules here.
 - **[`laravel-best-practices`](../laravel-best-practices/SKILL.md)** owns *correctness, performance, and security* (N+1, caching, authorization). Reach for it when the concern is behavior, not clarity.
 
 ## How to Apply

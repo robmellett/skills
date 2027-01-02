@@ -61,25 +61,26 @@ Split combined/negated `&&`/`||` conditions into separate early-return `if`s. Ex
 
 ```php
 // ❌ combined and negated — hard to parse
-if (! $this->shipping_country === 'GB' || $this->status !== 'Valid') {
-    return true;
-}
-return false;
+return ! ($this->shipping_country === 'GB' && $this->status === 'Valid');
 
 // ✅ one guard per condition
-if ($this->shipping_country === 'GB') {
-    return false;
+if ($this->shipping_country !== 'GB') {
+    return true;
 }
 
 if ($this->status !== 'Valid') {
-    return false;
+    return true;
 }
 
-return true;
+return false;
 ```
 
+`!` applies before `===`: `! $country === 'GB'` means `(! $country) === 'GB'`, which is always `false`. Write `$country !== 'GB'`. If you find this in existing code, fixing it changes behavior, so say so instead of treating it as a refactor.
+
+Keep the result the same for every combination of inputs. It is easy to invert a branch by accident; check all of them, ideally with a test.
+
 ```php
-// ❌  if (! in_array($this->item->address->country, $listOfCountries)) { ... }
+// ❌  if (! in_array($this->item->address->country, $europeanCountries, true)) { ... }
 // ✅
 if ($this->isItemCountryOutsideOfEurope()) { ... }
 ```
@@ -124,12 +125,14 @@ public function writeToDisk(Disk $disk, string $path, string $content): void
 Flatten a guard by inverting its check and returning early rather than wrapping the body in an `if`.
 
 ```php
-if (in_array($mimeType, $allowedMimeTypes)) {
+if (in_array($mimeType, $allowedMimeTypes, true)) {
     return;
 }
 
-// build message and throw
+throw MimeTypeNotAllowed::make($mimeType, $allowedMimeTypes);
 ```
+
+Check the data you are about to use. To guard content before writing it, inspect the content, not whatever file is already at the path: `new finfo(FILEINFO_MIME_TYPE)->buffer($content)` (without the extra parentheses from PHP 8.4).
 
 ## Use custom exceptions
 
@@ -138,16 +141,14 @@ Replace generic `Exception` with a named custom exception class, and build the m
 ```php
 class MimeTypeNotAllowed extends Exception
 {
-    public static function make(string $file, array $allowedMimeTypes): self
+    /** @param list<string> $allowedMimeTypes */
+    public static function make(string $mimeType, array $allowedMimeTypes): self
     {
-        $mimeType = mime_content_type($file);
-        $allowedMimeTypes = implode(', ', $allowedMimeTypes);
+        $allowed = implode(', ', $allowedMimeTypes);
 
-        return new self("File has a mime type of {$mimeType}, while only {$allowedMimeTypes} are allowed");
+        return new self("Files of type `{$mimeType}` are not allowed. Use one of: {$allowed}.");
     }
 }
-
-// throw MimeTypeNotAllowed::make($file, $allowedMimeTypes);
 ```
 
 ## Consider single-use traits
@@ -170,7 +171,7 @@ trait HasSubscription
 
 ## Assign a variable in a small check
 
-When a call's result is needed both in the condition and afterward, assign inside the `if`. Use sparingly — in large function bodies it obscures where the variable is introduced.
+When a call's result is needed both in the condition and afterward, assign inside the `if`. Use sparingly — in large function bodies it obscures where the variable is introduced. Don't use it where `0`, `''` or `[]` is a valid result, because those count as missing too.
 
 ```php
 if (! $invoice = $this->getInvoice()) {
