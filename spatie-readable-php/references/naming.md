@@ -36,7 +36,7 @@ When a block has comments describing each step, extract each step into a method 
 ```php
 $data = $this->getSanitizedPdfData();
 $pathToPdf = $this->createPdf($data, $user);
-$this->mailPdf($user, $mail);
+$this->mailPdf($pathToPdf, $user);
 ```
 
 ### Prefix boolean-returning methods with `is`/`has`

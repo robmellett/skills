@@ -1,14 +1,19 @@
 # Visuals
 
-How code looks on the page. Formatting and layout have zero runtime cost — spend them entirely on the human reader. (Mechanical PSR-12 style is owned by the sibling `spatie-laravel-php` skill; this file covers the readability judgment on top of it.)
+How code looks on the page. Formatting and layout have zero runtime cost — spend them entirely on the human reader. (Mechanical style is owned by the sibling `spatie-laravel-php` skill; this file covers the readability judgment on top of it.)
 
 ## Optimize code for human readers
 
 Code is read far more often than it is written, by teammates and by your future self. Every layout decision below serves the reader, not the compiler.
 
-## Auto-format to PSR-12
+## Auto-format with Pint
 
-Follow PSR-12 for all mechanical style (brackets, spacing, newlines) so no brainpower is spent on formatting. Enforce it automatically with PHP CS Fixer (config in `.php-cs-fixer.php`), ideally wired into CI. The rules below cover what PSR-12 does not.
+Use [Laravel Pint](https://laravel.com/docs/13.x/pint) for all mechanical style (brackets, spacing, newlines) so no brainpower is spent on formatting. It works in any PHP project. The default preset is `laravel`; `per` follows [PER Coding Style](https://www.php-fig.org/per/coding-style/), which replaced PSR-12. Use whatever the project's `pint.json` sets. The rules below cover what a formatter can't decide.
+
+```bash
+vendor/bin/pint --dirty # fix files with uncommitted changes
+vendor/bin/pint --test  # CI: report problems without changing files
+```
 
 ## Add breathing space
 
@@ -71,14 +76,14 @@ if (false) {
 }
 
 // ✅ real feature flag
-if ($discountIsActive ?? false) {
+if (config('shop.promotion_is_active')) {
     $price = $price - $discountAmount;
 }
 ```
 
 ## Group related class properties
 
-Order properties logically (not arbitrarily) and separate logical groups with a single blank line. Don't over-group — one property per "group" defeats the purpose.
+Order properties logically (not arbitrarily) and separate logical groups with a single blank line. Don't over-group — one property per "group" defeats the purpose. Pint's `laravel` preset puts a blank line between all properties; to keep groups, set `"class_attributes_separation": { "elements": { "method": "one" } }` under `rules` in `pint.json`.
 
 ```php
 class Period

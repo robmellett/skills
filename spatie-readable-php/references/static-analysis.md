@@ -8,7 +8,7 @@ Use PHPStan (or Psalm — similar functionality). On Laravel projects use [Laras
 
 ## Strictness levels: start low, climb up
 
-PHPStan has 10 levels (0–9). Level 0 reports only crash-level errors; level 9 is paranoid and reports everything. Introduce it at a low level, fix all errors, then raise the level. Level 2 catches int-string type juggling (`$int + $string`); level 4 catches unreachable/dead code.
+PHPStan has 11 levels (0–10), and `max` is the highest. Level 0 reports only crash-level errors; 9 and 10 reject almost any use of `mixed`. Introduce it at a low level, fix all errors, then raise the level. Level 2 catches int-string type juggling (`$int + $string`); level 4 catches unreachable/dead code and unhandled `match` cases; level 6 missing types; level 8 calls on something that may be `null`.
 
 ```bash
 vendor/bin/phpstan analyse src --level=2
@@ -29,11 +29,11 @@ parameters:
         - src
 ```
 
-Add a composer shortcut so you run `composer analyse`:
+On Laravel, also add `vendor/larastan/larastan/extension.neon` under `includes`. Add a composer shortcut so you run `composer analyse`. Don't repeat the level or paths there, because flags override the config file:
 
 ```json
 "scripts": {
-    "analyse": "vendor/bin/phpstan analyse src --level=4"
+    "analyse": "phpstan analyse"
 }
 ```
 
@@ -77,7 +77,7 @@ Passing a non-`Mailer` class name errors: `expects class-string<App\Mailers\Mail
 
 ## Array value/key types
 
-Native `array` can't describe its contents; PHPStan can. Prefer the two-argument form specifying both key and value type (course convention: always type both).
+Native `array` can't describe its contents; PHPStan can. Prefer the two-argument form specifying both key and value type (course convention: always type both), or `list<T>` when the keys are 0, 1, 2 and so on.
 
 ```
 array<int, string>          // int keys, string values
@@ -92,7 +92,7 @@ Describe an array with known keys and per-key types; IDEs then autocomplete keys
 ```
 array{first_name: string, last_name: string}
 array{optional?: string, required: int}
-array<array{first_name: string, last_name: string}>   // many shaped items
+list<array{first_name: string, last_name: string}>   // many shaped items
 ```
 
 For objects in arrays, hint `array<int, User>` (or `array<User>`) so IDEs autocomplete when looping over the objects.
@@ -109,8 +109,8 @@ Type the parameters and return of a `callable` param so a mismatched closure is 
 
 ```
 callable(string, string): int   // two strings -> int
-callable(string?)               // one optional string arg
-callable(...User): (int|null)   // variadic User args -> int|null
+callable(string=): string       // the argument is optional
+callable(User...): (int|null)   // any number of Users -> int|null
 ```
 
 ## Generics: `@template` on a class
@@ -121,25 +121,22 @@ When a class handles multiple types (e.g. a collection), declare a type variable
 /**
  * @template T
  */
-class Collection
+class TypedCollection
 {
-    /** @var array<int, T> */
-    public array $items = [];
+    /** @param list<T> $items */
+    public function __construct(
+        private array $items = [],
+    ) {}
 
-    /**
-     * @param T $item
-     * @return self<T>
-     */
-    public function add($item): self { /* ... */ }
-
-    /**
-     * @return T
-     */
-    public function first() { /* ... */ }
+    /** @return T|null */
+    public function first(): mixed
+    {
+        return $this->items[0] ?? null;
+    }
 }
 ```
 
-After `->add(User::find(1))`, `first()` returns a `User`; calling an undefined method on it errors.
+`(new TypedCollection([$user]))->first()` is a `User|null`; calling an undefined method on it errors. PHPStan fills in `T` from the constructor arguments. Calling a plain `add(T $item)` on an empty collection does not fill it in, so annotate an empty one: `/** @var TypedCollection<User> $users */`.
 
 ## Generics: `@template` on a function/method
 
@@ -147,7 +144,7 @@ Declare `@template T` in a function's own docblock to express the relationship b
 
 ```php
 /**
- * @template T
+ * @template T of object
  * @param class-string<T> $className
  * @return T
  */
@@ -222,7 +219,7 @@ Run with `vendor/bin/phpstan --configuration="phpstan.types.neon.dist"` (wrap in
 Introducing PHPStan (or raising a level) on an existing project can surface an avalanche of errors. Instead of giving up, generate a baseline — a file recording all current errors so only *new* ones get reported going forward.
 
 ```bash
-vendor/bin/phpstan --generate-baseline
+vendor/bin/phpstan analyse --generate-baseline
 ```
 
 Then include the generated `phpstan-baseline.neon`:
@@ -237,18 +234,18 @@ parameters:
 
 ## Ignoring a single error
 
-For a one-off you don't have time to fix, use `@phpstan-ignore-next-line`. Use sparingly.
+For a one-off you don't have time to fix, use `@phpstan-ignore` with the error's identifier (PHPStan prints it next to the error) and the reason in parentheses. Use sparingly. Don't use `@phpstan-ignore-next-line`: it takes no identifier, so it also hides unrelated errors on that line.
 
 ```php
-/** @phpstan-ignore-next-line */
-$result = 1 + 'string';
+// @phpstan-ignore argument.type (the package's docblock is wrong)
+$client->send($payload);
 ```
 
 ## Run on CI
 
-Run PHPStan locally before committing and on CI to catch newly pushed issues. Use `--error-format=github` for inline GitHub annotations.
+Run PHPStan locally before committing and on CI to catch newly pushed issues. On GitHub Actions the default output already adds inline annotations.
 
 ```yaml
       - name: Run PHPStan
-        run: ./vendor/bin/phpstan --error-format=github
+        run: vendor/bin/phpstan analyse
 ```
