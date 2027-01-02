@@ -23,7 +23,8 @@
 **Follow Laravel conventions first.** If Laravel has a documented way to do something, use it. Only deviate when you have a clear justification.
 
 ## PHP Standards
-- Follow PSR-1, PSR-2, and PSR-12
+- Follow PSR-1 and [PER Coding Style](https://www.php-fig.org/per/coding-style/), which replaced PSR-12. Format with Laravel Pint instead of by hand, using the project's `pint.json`. Pint's default `laravel` preset wins where it differs from PER
+  - Deviation from upstream: Spatie's published guideline still names PSR-1, PSR-2 and PSR-12
 - Use camelCase for non-public-facing strings
 - Use short nullable notation: `?string` not `string|null`
 - Always specify `void` return types when methods return nothing
@@ -35,7 +36,8 @@
 - Use one trait per line
 
 ```php
-class MyClass {
+class MyClass
+{
     use TraitA;
     use TraitB;
 
@@ -212,7 +214,8 @@ $greeting = "Hi, I am {$name}.";
 - Use PascalCase for enum values:
 
 ```php
-enum Suit {
+enum Suit
+{
     case Clubs;
     case Diamonds;
     case Hearts;
@@ -223,7 +226,8 @@ enum Suit {
 - Class constants also use PascalCase:
 
 ```php
-class Session {
+class Session
+{
     public const SessionTokenHeader = 'X-Session-Token';
 }
 ```

@@ -1,6 +1,6 @@
 ---
 name: spatie-laravel-php
-description: Apply Spatie's Laravel and PHP coding standards for any task that creates, edits, reviews, refactors, or formats Laravel/PHP code or Blade templates; use for controllers, Eloquent models, routes, config, validation, migrations, tests, and related files to align with Laravel conventions and PSR-12.
+description: Apply Spatie's Laravel and PHP coding standards for any task that creates, edits, reviews, refactors, or formats Laravel/PHP code or Blade templates; use for controllers, Eloquent models, routes, config, validation, migrations, tests, and related files to align with Laravel conventions and PER Coding Style (the replacement for PSR-12).
 license: MIT
 metadata:
   author: Spatie
@@ -28,7 +28,7 @@ Apply Spatie's Laravel and PHP guidelines to keep code style consistent and Lara
 
 ## Core Rules (Summary)
 - Follow Laravel conventions first.
-- Follow PSR-1, PSR-2, and PSR-12.
+- Follow PSR-1 and [PER Coding Style](https://www.php-fig.org/per/coding-style/), which replaced PSR-12. Format with Laravel Pint instead of by hand, using the project's `pint.json`. Pint's default `laravel` preset wins where it differs from PER.
 - Prefer typed properties and explicit return types (including `void`).
 - Use short nullable syntax like `?string`.
 - Use constructor property promotion when all properties can be promoted.
@@ -74,7 +74,8 @@ if (! $user->isActive()) {
 $name = $isFoo ? 'foo' : 'bar';
 
 // Constructor property promotion
-class MyClass {
+class MyClass
+{
     public function __construct(
         protected string $firstArgument,
         protected string $secondArgument,
