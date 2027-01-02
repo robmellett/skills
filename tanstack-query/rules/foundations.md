@@ -10,7 +10,7 @@ Client state is yours: synchronous, instantly available, ephemeral, and only you
 
 ```tsx
 // Server state -> React Query
-const { data } = useQuery({ queryKey: ['pokemon', id], queryFn: () => getPokemon(id) })
+const { data } = useQuery(pokemonOptions(id))
 
 // Client state -> useState
 const [isModalOpen, setIsModalOpen] = useState(false)
@@ -20,7 +20,7 @@ const [isModalOpen, setIsModalOpen] = useState(false)
 
 ## Create the QueryClient once, outside the component tree
 
-The `QueryClient` owns the `QueryCache` (an in-memory Map). Instantiate it at module scope so it stays stable across re-renders — creating it inside a component would throw the cache away on every render.
+The `QueryClient` owns the `QueryCache` (an in-memory Map). In a client-only app, instantiate it at module scope so it stays stable across re-renders — creating it inside a component throws the cache away on every render.
 
 ```tsx
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -36,7 +36,9 @@ export default function Root() {
 }
 ```
 
-**Anti-pattern:** `const queryClient = new QueryClient()` inside a component body (unless deliberately memoized with `useState(() => new QueryClient())` for SSR-per-request isolation).
+**Anti-pattern:** `const queryClient = new QueryClient()` inside a component body. The `stable-query-client` lint rule catches it.
+
+With server rendering, a module-scope client is shared between users. Use the `getQueryClient()` pattern in [`testing-and-rendering.md`](testing-and-rendering.md) instead.
 
 ## Import from `@tanstack/react-query`
 
@@ -44,12 +46,12 @@ The package is `@tanstack/react-query`, not the legacy `react-query`. The core i
 
 ## Always give useQuery a `queryKey` and a `queryFn`
 
-The `queryKey` is the cache Map key (used for reads, dedupe, and invalidation) and must be globally unique. The `queryFn` must return a promise that resolves with the data to cache. Use the v5 object form.
+The `queryKey` is the cache Map key (used for reads, dedupe, and invalidation) and must be unique to the data. The `queryFn` must return a promise that resolves with the data to cache, or throws. It can't resolve to `undefined`, which counts as a failure — return `null` for "nothing". Use the v5 object form.
 
 ```tsx
 const { data } = useQuery({
   queryKey: ['pokemon', id],
-  queryFn: () => fetch(`https://pokeapi.co/api/v2/pokemon/${id}`).then((res) => res.json()),
+  queryFn: () => getPokemon(id), // throws on a non-ok response
 })
 ```
 
@@ -61,23 +63,29 @@ Because the key indexes the cache, anything the `queryFn` reads must appear in t
 
 ```tsx
 // id is part of what we fetch, so it belongs in the key
-useQuery({ queryKey: ['pokemon', id], queryFn: () => getPokemon(id) })
+queryOptions({ queryKey: ['pokemon', id], queryFn: () => getPokemon(id) })
 ```
 
 **Anti-pattern:** `queryKey: ['pokemon']` while fetching by `id` — every id collides on one cache slot.
 
-## Wrap queries in custom hooks
+## Describe queries with `queryOptions`, and share those
 
-Encapsulating a query behind a named hook turns complex async code into something that reads synchronously and is reusable across the app. Type inference flows through automatically — no manual annotation of the return type needed.
+Define the key and function together with `queryOptions`, then pass the result to `useQuery`, `useSuspenseQuery`, `useQueries`, `queryClient.query()` and `getQueryData`. A custom hook can only be used in a component; options work everywhere, and the key can't drift from its function. The docs' strict lint config enforces this with `prefer-query-options`.
 
 ```tsx
-function usePokemon(id: number) {
-  return useQuery({
+const pokemonOptions = (id: number) =>
+  queryOptions({
     queryKey: ['pokemon', id],
     queryFn: () => getPokemon(id), // returns Promise<Pokemon>
   })
-} // inferred as UseQueryResult<Pokemon, Error>
+
+function Pokemon({ id }: { id: number }) {
+  const { data } = useQuery(pokemonOptions(id)) // Pokemon | undefined
+  return <p>{data?.name}</p>
+}
 ```
+
+A custom hook is still useful when it adds logic of its own. Have it call `useQuery(pokemonOptions(id))` rather than defining the query inline.
 
 ## Rely on deduplication instead of lifting or prop-drilling shared data
 
@@ -89,52 +97,61 @@ Any number of components calling `useQuery` with the same `queryKey` — anywher
 <LuckyNumber />
 ```
 
-## Never read `data` without handling the pending state
+## Never read `data` without checking that it is there
 
-`data` is `undefined` until the promise resolves, so accessing it directly (e.g. `data.map(...)`) crashes on first render. Branch on query state first; TypeScript then narrows `data` to defined in the success path. The returned object is a discriminated union keyed on `status` / the boolean flags.
+`data` is `undefined` until the promise resolves, so `data.map(...)` crashes on first render. The result is a discriminated union, so checking `status`, a flag such as `isSuccess`, or `data` itself narrows the type.
+
+Check `data` first. When a background refetch fails, `status` becomes `'error'` but the old data is still there, and an early `if (isError) return` would hide it.
 
 ```tsx
-const { data, isPending, isError } = useQuery({
-  queryKey: ['mediaDevices'],
-  queryFn: () => navigator.mediaDevices.enumerateDevices(),
-})
+const { data, error, isPaused } = useQuery(todoQueries.list('id'))
 
-if (isPending) return <Spinner />
-if (isError) return <p>Unable to load devices</p>
-return <ul>{data.map((d) => <li key={d.deviceId}>{d.label}</li>)}</ul>
+if (data) return <ul>{data.map((todo) => <li key={todo.id}>{todo.title}</li>)}</ul>
+if (error) return <p>Could not load todos: {error.message}</p>
+return <p>{isPaused ? 'You are offline' : 'Loading...'}</p>
 ```
 
-**Anti-pattern:** `data.map(...)` with no guard — `Cannot read properties of undefined`.
+The docs' basic `isPending` → `isError` → data order is fine when replacing old data with an error screen is acceptable.
 
 ## Use v5 names: `isPending`, `gcTime`, `status`
 
-v5 renamed the loading-state flag to `isPending` (there is no `isLoading` as the primary flag) and the cache-retention option to `gcTime` (formerly `cacheTime`). The three statuses map to promise states: `pending` → pending, `success` → fulfilled, `error` → rejected. Pick `status` string checks *or* the derived `isPending`/`isSuccess`/`isError` booleans and stay consistent.
-
-```tsx
-const { status, data } = useQuery({ queryKey: ['x'], queryFn: getX })
-if (status === 'pending') return <Spinner />
-if (status === 'error') return <Error />
-return <View data={data} />
-```
+`status: 'loading'` became `'pending'`, and `cacheTime` became `gcTime`. `isPending` means "no data yet". `isLoading` still exists with a narrower meaning: pending *and* fetching. `isInitialLoading` is deprecated in favor of `isLoading`. Pick `status` strings *or* the derived booleans and stay consistent.
 
 ## Understand `status` vs `fetchStatus` — they answer different questions
 
-`status` describes whether you *have data* (`pending`/`success`/`error`). `fetchStatus` describes whether the `queryFn` is *currently running* (`fetching`/`paused`/`idle`). They are orthogonal: a query can be `success` while also `fetching` (a background refetch of already-cached data), or `pending` while `paused` (offline, waiting to run). Use `status` to decide what to render; use `fetchStatus` for background-activity indicators.
+`status` describes whether you *have data* (`pending`/`success`/`error`). `fetchStatus` describes whether the `queryFn` is *running* (`fetching`/`paused`/`idle`). Either can change without the other:
+
+| Situation | `status` | `fetchStatus` | `isPending` | `isLoading` |
+| --- | --- | --- | --- | --- |
+| First load | `pending` | `fetching` | `true` | `true` |
+| First load while offline | `pending` | `paused` | `true` | `false` |
+| Disabled, no data | `pending` | `idle` | `true` | `false` |
+| Background refetch | `success` | `fetching` | `false` | `false` |
+| Failed, with or without old data | `error` | `idle` | `false` | `false` |
+
+A failed query with no data goes back to `pending` while it refetches. One that has data stays `error`.
 
 ## Tune the lifecycle with `staleTime` and `gcTime` deliberately
 
-Fresh data is served from cache with no refetch; once past `staleTime` it becomes stale and eligible for background refetch on triggers (mount, window focus, reconnect). `gcTime` controls how long an *unused* (no observers) cache entry lingers before garbage collection. `staleTime` defaults to `0` (everything immediately stale); raise it for data that doesn't change often to avoid needless refetches.
+Fresh data is served from cache with no refetch; once past `staleTime` it becomes eligible for a background refetch on the triggers (mount, tab visible again, reconnect). `gcTime` controls how long an *unused* (no observers) entry stays in memory.
 
 ```tsx
-useQuery({
+queryOptions({
   queryKey: ['config'],
   queryFn: getConfig,
   staleTime: 5 * 60 * 1000, // fresh for 5 min — no refetch on remount/focus
-  gcTime: 10 * 60 * 1000,   // keep unused data 10 min before GC
+  gcTime: 10 * 60 * 1000, // keep unused data 10 min before GC
 })
 ```
 
-**Mental model:** `staleTime` = "how long is this data trusted as fresh?"; `gcTime` = "how long do we keep it around after nobody's using it?". They are independent — `staleTime` governs refetching, `gcTime` governs memory eviction.
+| `staleTime` | Refetches on triggers | Refetches after `invalidateQueries` | Use for |
+| --- | --- | --- | --- |
+| `0` (default) | Always | Yes | Data that changes constantly |
+| A number in ms | Once it is that old | Yes | Most data |
+| `Infinity` | Never | Yes | Data you invalidate yourself |
+| `'static'` (5.79+) | Never | No | Data that can't change while the app runs |
+
+They are independent: `staleTime` governs refetching, `gcTime` governs memory.
 
 ## Let the query lifecycle handle races — don't manually cancel effects
 

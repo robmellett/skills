@@ -20,7 +20,7 @@ Options resolve in layers, each overriding the previous: global `defaultOptions`
 
 ```ts
 // effective options ≈ { ...clientDefaults, ...queryKeyDefaults, ...useQueryOptions }
-useQuery({ queryKey: todoKeys.list(sort), staleTime: 5000 }) // wins over defaults
+useQuery({ ...todoQueries.list(sort), staleTime: 5000 }) // wins over defaults
 ```
 
 ## Scope defaults to a subset of keys with `setQueryDefaults`
@@ -34,131 +34,71 @@ queryClient.setQueryDefaults(['todos', 'detail'], { staleTime: 10 * 1000 })
 
 ## Derive the queryFn from the queryKey when all requests hit one API
 
-You can default even the `queryFn`. Read the key off the `QueryFunctionContext` and build the URL from it — this makes it impossible to forget a variable in the key that the fetch depends on, and lets hooks shrink to just a `queryKey`.
+You can default even the `queryFn` and build the URL from the key. A variable can't be missing from the key, and queries shrink to a `queryKey`. The cost is that `data` is `unknown`, so this suits small apps that use one API.
 
 ```ts
 queryClient.setQueryDefaults(['posts'], {
-  queryFn: async ({ queryKey }) => {
-    const res = await fetch('/api/' + queryKey.join('/'))
-    if (!res.ok) throw new Error('fetch failed')
-    return res.json()
-  },
-})
-
-// Hook needs no queryFn:
-function usePost(path: string) {
-  return useQuery({ queryKey: ['posts', path] })
-}
-```
-
-## Never scatter inline query key arrays — use a query key factory per feature
-
-Hand-typing the same key array in a hook and again in an `invalidateQueries` call is the classic afternoon-killer: one typo and invalidation silently misses. Centralize every key for a feature in one factory object, prefixed with the feature name so keys never collide across features, and import it everywhere.
-
-```ts
-// keys.ts
-export const todoKeys = {
-  allLists: () => ['todos', 'list'],
-  list: (sort: string) => ['todos', 'list', { sort }],
-} as const
-```
-
-```ts
-useQuery({ queryKey: todoKeys.list(sort), queryFn: () => fetchTodos(sort) })
-```
-
-**Anti-pattern:** `queryKey: ['todos', 'list', { sort }]` re-typed in multiple files.
-
-## Compose specific keys from generic ones for a stable hierarchy
-
-Build each key on top of the level above it so shared prefixes are defined once. This hierarchy is what makes targeted, fuzzy invalidation possible. Add `as const` so TypeScript infers the narrowest tuple type.
-
-```ts
-const todoKeys = {
-  all: () => ['todos'] as const,
-  allLists: () => [...todoKeys.all(), 'list'] as const,
-  list: (sort: string) => [...todoKeys.allLists(), { sort }] as const,
-}
-```
-
-## Use hierarchical keys for targeted (fuzzy) invalidation
-
-Invalidating a parent key invalidates every child under it, because matching is prefix-based. Reach for the broadest key that covers exactly what changed — no more, no less.
-
-```ts
-useMutation({
-  mutationFn,
-  onSuccess: () => {
-    // Invalidates every ['todos','list',...] query in one call
-    queryClient.invalidateQueries({ queryKey: todoKeys.allLists() })
+  queryFn: async ({ queryKey, signal }) => {
+    const response = await fetch(`/api/${queryKey.join('/')}`, { signal })
+    if (!response.ok) throw new Error(`Request failed: ${response.status}`)
+    return response.json()
   },
 })
 ```
 
-## Pass `invalidateQueries` an object, not a bare key array
+## Keep a feature's queries together in a query factory
 
-`invalidateQueries` expects a filters object with a `queryKey` property. Handing it a raw array (or a full query-options object) is a common slip — wrap the key.
-
-```ts
-// Wrong: passes an array where an object is expected
-queryClient.invalidateQueries(todoKeys.allLists())
-
-// Right:
-queryClient.invalidateQueries({ queryKey: todoKeys.allLists() })
-```
-
-## Prefer query factories to keep queryKey and queryFn together
-
-A key factory alone splits the key from its fetcher — an inseparable pair, since the key declares the fetcher's dependencies. Promote the factory to a *query factory* that returns full options objects, so key + fn + options live in one place and are reusable across `useQuery` and `prefetchQuery`.
+Hand-typing the same key array in a query and again in an `invalidateQueries` call means one typo makes invalidation silently miss. Keep every query for a feature in one object, built with `queryOptions` so the key, function and types stay together. Build each key on the level above it, so the hierarchy is defined once.
 
 ```ts
-const todoQueries = {
+export const todoQueries = {
   all: () => ['todos'] as const,
-  allDetails: () => [...todoQueries.all(), 'detail'] as const,
-  detail: (id: string) => ({
-    queryKey: [...todoQueries.allDetails(), id],
-    queryFn: () => fetchTodo(id),
-    staleTime: 5 * 1000,
-  }),
-}
-
-useQuery(todoQueries.detail(id))
-queryClient.prefetchQuery(todoQueries.detail(id)) // same source
-```
-
-## Type query factories with the `queryOptions` helper
-
-In TypeScript, wrap each real query entry in `queryOptions` so a mistyped option (`staletime`) is caught and the `QueryFunctionContext` passed to `queryFn` is correctly typed.
-
-```ts
-import { queryOptions } from '@tanstack/react-query'
-
-const todoQueries = {
-  list: (sort: string) =>
+  lists: () => [...todoQueries.all(), 'list'] as const,
+  list: (sort: Sort) =>
     queryOptions({
-      queryKey: ['todos', 'list', sort],
+      queryKey: [...todoQueries.lists(), { sort }] as const,
       queryFn: () => fetchTodos(sort),
-      staleTime: 5 * 1000,
+    }),
+  details: () => [...todoQueries.all(), 'detail'] as const,
+  detail: (id: string) =>
+    queryOptions({
+      queryKey: [...todoQueries.details(), id] as const,
+      queryFn: () => fetchTodo(id),
+      staleTime: 5000,
     }),
 }
 ```
 
-## Wrap every query in a custom hook
-
-Colocate the key, fetcher, and options behind a named hook so call sites read intent, not plumbing, and the query definition lives in one file next to the feature that uses it.
-
 ```ts
-export function useTodos(sort: string) {
-  return useQuery({
-    queryKey: todoKeys.list(sort),
-    queryFn: () => fetchTodos(sort),
-  })
-}
+useQuery(todoQueries.list('id'))
+void queryClient.query(todoQueries.detail('1')).catch(noop)
+queryClient.getQueryData(todoQueries.detail('1').queryKey) // Todo | undefined
 ```
 
-## Merge factory options to customize a single call
+If the codebase has a key factory (`todoKeys`) with the functions defined elsewhere, follow it. Moving it to `queryOptions` is a separate change.
 
-You don't lose per-call flexibility with factories — spread the factory result and append overrides.
+## Use hierarchical keys for targeted (fuzzy) invalidation
+
+Matching is prefix-based, so invalidating a parent key invalidates everything under it. Use the broadest key that covers exactly what changed.
+
+```ts
+queryClient.invalidateQueries({ queryKey: todoQueries.lists() }) // every sort
+queryClient.invalidateQueries({ queryKey: todoQueries.all() }) // lists and details
+```
+
+## Pass `invalidateQueries` an object, not a bare key array
+
+An array has no `queryKey` property, so it matches **every** query in the cache. TypeScript reports it, but not when the value is `any`, such as the result of `JSON.parse`.
+
+```ts
+// ❌ invalidates everything
+queryClient.invalidateQueries(todoQueries.lists())
+
+// ✅
+queryClient.invalidateQueries({ queryKey: todoQueries.lists() })
+```
+
+## Spread factory options to customize a single call
 
 ```ts
 const { data } = useQuery({
@@ -169,61 +109,49 @@ const { data } = useQuery({
 
 ## Use `select` to subscribe to a slice of the data
 
-The Observer knows when `data` changed but not *which fields* a component reads. `select` lets you transform/narrow the query result so the component only re-renders when the selected slice changes — unrelated fields (e.g. a churning `updatedAt`) no longer trigger renders. Referential equality is irrelevant here; React Query compares the selected *content*.
+React Query knows when `data` changed but not *which fields* a component reads. With `select`, the component re-renders only when the selected value changes. The result is compared by content, so returning a new object is fine. The cache keeps the full data.
 
 ```ts
-const { data } = useQuery({
-  queryKey: ['user'],
-  queryFn: fetchUser,
-  select: (data) => ({ name: data.name }), // ignores updatedAt churn
-})
+const selectName = (user: User) => ({ name: user.name }) // ignores updatedAt churn
+
+const { data } = useQuery({ ...userOptions(id), select: selectName })
 ```
 
-**Anti-pattern:** subscribing to a whole object and reading one field in the component — every change to any field re-renders.
-
-## Memoize an expensive `select`
-
-`select` runs on every render by default. If the transform is costly, stabilize it with `useCallback` so it only recomputes when its dependencies change.
-
-```ts
-select: React.useCallback(expensiveTransformation, [])
-```
+- `select` re-runs when `data` or the function itself changes, so an inline one runs on every render. Move an expensive one outside the component, or wrap it in `useCallback`.
+- Throw errors in the `queryFn`, not in `select`. The cached data is fine, so there is nothing for a retry to fix.
 
 ## Rely on structural sharing — don't fight it
 
-When a `queryFn` returns a new object whose contents are unchanged, React Query keeps the previous reference. This means `data` is safe to use in `useEffect`/`useMemo` dependency arrays and with `React.memo` without spurious triggers. Don't manually clone or re-wrap `data` in ways that defeat this.
+When a refetch returns the same content, React Query keeps the previous `data` reference, so it is safe in dependency arrays and with `memo`. This works for JSON data only. A `Date` or `Map` always counts as changed.
+
+The object returned by `useQuery`, `useMutation` or `useQueries` is new on every render. Put `data` or `mutate` in dependency arrays, not the whole result. The `no-unstable-deps` rule catches this.
 
 ## Don't rest-destructure the useQuery result
 
-React Query returns the result object with custom getters so it can track which properties (`data`, `error`, `status`…) a component actually reads — and re-render only when those change (Tracked Properties). Using `...rest` forces every getter to fire, marking all fields as observed and killing the optimization. Destructure named fields or access properties directly.
+React Query tracks which properties a component reads and re-renders only when those change. `...rest` reads every property, so every change re-renders. The `no-rest-destructuring` rule catches this.
 
 ```ts
-// Good — only tracks data and error
-const { data, error } = useQuery({ queryKey, queryFn })
-
-// Good — direct access
-const result = useQuery({ queryKey, queryFn })
-result.data
-
-// Bad — touches every tracked property
-const { data, ...rest } = useQuery({ queryKey, queryFn })
+const { data, error } = useQuery(todoQueries.list(sort)) // ✅ tracks two
 ```
 
-Enable the `@tanstack/query/no-rest-destructuring` ESLint rule to catch this automatically.
+```ts
+const { data, ...rest } = useQuery(todoQueries.list(sort)) // ❌ tracks all of them
+```
 
-## Cancel in-flight requests with the AbortController signal
+## Register global types once
 
-For rapid successive queries (e.g. an un-debounced search), React Query by default lets every request resolve, wasting client and server resources. Forward the `signal` from the context to `fetch` so superseded requests are aborted and only the latest fills the cache.
+Augment `Register` rather than repeating generics at call sites.
 
 ```ts
-function useIssues(search: string) {
-  return useQuery({
-    queryKey: ['issues', search],
-    queryFn: async ({ signal }) => {
-      const res = await fetch(`/api/search?q=${search}`, { signal })
-      if (!res.ok) throw new Error('fetch failed')
-      return res.json()
-    },
-  })
+import '@tanstack/react-query'
+
+declare module '@tanstack/react-query' {
+  interface Register {
+    queryMeta: { persist?: boolean }
+  }
 }
 ```
+
+`defaultError: unknown` goes in the same place. It makes every use of `error` narrow first, so `error.message` stops compiling until each one is fixed. Without it `error` is typed as `Error`, which is a guess.
+
+Passing generics to `useQuery<...>()` turns off inference for the rest. Type patches ship as patch releases, so lock the version if a type change would break your build.
