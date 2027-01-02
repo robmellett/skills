@@ -252,7 +252,7 @@ See [`laravel-best-practices`](../laravel-best-practices/rules/queue-jobs.md) fo
 - `final readonly class` by default (drop `readonly` only when mutation is required)
 - Constructor property promotion, always
 - Return and parameter types on every method
-- PSR-12 formatting
+- PER Coding Style formatting (it replaced PSR-12), applied with Laravel Pint
 - `match` over nested ternaries
 - Never call `app()`, `resolve()`, or facades inside Domain classes — inject dependencies
 - Models use ULIDs
